@@ -1,0 +1,122 @@
+{
+  "name": "codex-home-switcher",
+  "displayName": "Codex Home Switcher",
+  "description": "Manage per-workspace CODEX_HOME profiles for Codex terminals and VS Code windows.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "codex",
+    "openai",
+    "CODEX_HOME",
+    "profile",
+    "terminal"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:codexHome.selectProfile",
+    "onCommand:codexHome.createProfile",
+    "onCommand:codexHome.openActiveHome",
+    "onCommand:codexHome.resetToDefault",
+    "onCommand:codexHome.showDiagnostics",
+    "onCommand:codexHome.newCodexTerminal",
+    "onCommand:codexHome.openProfileWindow"
+  ],
+  "main": "./dist/src/extension.js",
+  "files": [
+    "dist/src/**/*",
+    "README.md",
+    "LICENSE"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "codexHome.selectProfile",
+        "title": "Codex Home: Select Profile",
+        "category": "Codex Home"
+      },
+      {
+        "command": "codexHome.createProfile",
+        "title": "Codex Home: Create Profile",
+        "category": "Codex Home"
+      },
+      {
+        "command": "codexHome.openActiveHome",
+        "title": "Codex Home: Open Active CODEX_HOME Folder",
+        "category": "Codex Home"
+      },
+      {
+        "command": "codexHome.resetToDefault",
+        "title": "Codex Home: Reset to Default",
+        "category": "Codex Home"
+      },
+      {
+        "command": "codexHome.showDiagnostics",
+        "title": "Codex Home: Show Diagnostics",
+        "category": "Codex Home"
+      },
+      {
+        "command": "codexHome.newCodexTerminal",
+        "title": "Codex Home: New Codex Terminal",
+        "category": "Codex Home"
+      },
+      {
+        "command": "codexHome.openProfileWindow",
+        "title": "Codex Home: Open Isolated VS Code Window with Active CODEX_HOME",
+        "category": "Codex Home"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "codexHome.selectProfile"
+        },
+        {
+          "command": "codexHome.createProfile"
+        },
+        {
+          "command": "codexHome.openActiveHome"
+        },
+        {
+          "command": "codexHome.resetToDefault"
+        },
+        {
+          "command": "codexHome.showDiagnostics"
+        },
+        {
+          "command": "codexHome.newCodexTerminal"
+        },
+        {
+          "command": "codexHome.openProfileWindow"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "npm run compile && node dist/test/core.test.js",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "@types/vscode": "1.96.0",
+    "typescript": "5.7.2"
+  }
+}
