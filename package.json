@@ -3,15 +3,24 @@
   "displayName": "Codex Home Switcher",
   "description": "Manage per-workspace CODEX_HOME profiles for Codex terminals and VS Code windows.",
   "version": "0.0.1",
-  "publisher": "local",
+  "publisher": "mahersalhani",
   "license": "MIT",
-  "private": true,
+  "private": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mahersalhani/codex-home-switcher.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mahersalhani/codex-home-switcher/issues"
+  },
+  "homepage": "https://github.com/mahersalhani/codex-home-switcher#readme",
   "engines": {
     "vscode": "^1.96.0"
   },
   "categories": [
     "Other"
   ],
+  "icon": "media/icon.png",
   "keywords": [
     "codex",
     "openai",
@@ -30,11 +39,6 @@
     "onCommand:codexHome.openProfileWindow"
   ],
   "main": "./dist/src/extension.js",
-  "files": [
-    "dist/src/**/*",
-    "README.md",
-    "LICENSE"
-  ],
   "extensionKind": [
     "workspace"
   ],
@@ -112,11 +116,19 @@
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
     "test": "npm run compile && node dist/test/core.test.js",
+    "package": "vsce package --no-dependencies",
+    "ci": "npm test && npm run package",
+    "marketplace:login": "vsce login mahersalhani",
+    "publish:marketplace": "vsce publish --no-dependencies",
+    "publish:patch": "vsce publish patch --no-dependencies",
+    "publish:minor": "vsce publish minor --no-dependencies",
+    "publish:major": "vsce publish major --no-dependencies",
     "vscode:prepublish": "npm run compile"
   },
   "devDependencies": {
     "@types/node": "22.10.2",
     "@types/vscode": "1.96.0",
+    "@vscode/vsce": "3.9.1",
     "typescript": "5.7.2"
   }
 }
