@@ -17,8 +17,13 @@ import {
   normalizeStore,
   profileLabel,
   renameProfile,
-  withProfile
+  withProfile,
 } from "../src/core";
+import {
+  LAUNCHED_PROFILE_NAME_ENV,
+  LAUNCHED_PROFILE_PATH_ENV,
+  buildCleanLauncherEnv,
+} from "../src/launcher";
 
 function fixedDate(): Date {
   return new Date("2026-05-11T00:00:00.000Z");
@@ -36,7 +41,10 @@ function test(name: string, fn: () => void): void {
 
 test("normalizes empty or invalid store", () => {
   assert.deepEqual(normalizeStore(undefined), emptyStore());
-  assert.deepEqual(normalizeStore({ profiles: [{ id: "", name: "Bad", codexHomePath: "" }] }), emptyStore());
+  assert.deepEqual(
+    normalizeStore({ profiles: [{ id: "", name: "Bad", codexHomePath: "" }] }),
+    emptyStore(),
+  );
 });
 
 test("creates profile with normalized path", () => {
@@ -53,18 +61,30 @@ test("normalizes environment variables and absolute paths", () => {
 });
 
 test("default profile path uses name slug", () => {
-  assert.equal(defaultProfilePath("Personal Account"), path.join(os.homedir(), ".codex-personal-account"));
+  assert.equal(
+    defaultProfilePath("Personal Account"),
+    path.join(os.homedir(), ".codex-personal-account"),
+  );
 });
 
 test("prevents duplicate profile names case-insensitively", () => {
-  const store = withProfile(emptyStore(), createProfile("Work", "~/.codex-work", fixedDate()));
+  const store = withProfile(
+    emptyStore(),
+    createProfile("Work", "~/.codex-work", fixedDate()),
+  );
   assert.equal(ensureUniqueProfileName(store.profiles, "work"), false);
-  assert.throws(() => withProfile(store, createProfile("work", "~/.codex-work-2", fixedDate())));
+  assert.throws(() =>
+    withProfile(store, createProfile("work", "~/.codex-work-2", fixedDate())),
+  );
 });
 
 test("renames profile without changing path", () => {
   const profile = createProfile("Old", "~/.codex-old", fixedDate());
-  const renamed = renameProfile(profile, "New", new Date("2026-05-12T00:00:00.000Z"));
+  const renamed = renameProfile(
+    profile,
+    "New",
+    new Date("2026-05-12T00:00:00.000Z"),
+  );
   assert.equal(renamed.name, "New");
   assert.equal(renamed.codexHomePath, profile.codexHomePath);
   assert.equal(renamed.updatedAt, "2026-05-12T00:00:00.000Z");
@@ -92,13 +112,25 @@ test("diagnostics classification covers common states", () => {
     authJsonExists: true,
     readable: true,
     writable: true,
-    isSymlink: false
+    isSymlink: false,
   };
   assert.equal(classifyFolderDiagnostics(base), "ok");
-  assert.equal(classifyFolderDiagnostics({ ...base, authJsonExists: false }), "missing-auth");
-  assert.equal(classifyFolderDiagnostics({ ...base, exists: false }), "missing-folder");
-  assert.equal(classifyFolderDiagnostics({ ...base, isDirectory: false }), "not-directory");
-  assert.equal(classifyFolderDiagnostics({ ...base, readable: false }), "permission");
+  assert.equal(
+    classifyFolderDiagnostics({ ...base, authJsonExists: false }),
+    "missing-auth",
+  );
+  assert.equal(
+    classifyFolderDiagnostics({ ...base, exists: false }),
+    "missing-folder",
+  );
+  assert.equal(
+    classifyFolderDiagnostics({ ...base, isDirectory: false }),
+    "not-directory",
+  );
+  assert.equal(
+    classifyFolderDiagnostics({ ...base, readable: false }),
+    "permission",
+  );
   assert.equal(classifyFolderDiagnostics({ ...base, error: "boom" }), "error");
 });
 
@@ -109,10 +141,38 @@ test("buildProfileDiagnostics reports default state", () => {
     authJsonExists: false,
     readable: false,
     writable: false,
-    isSymlink: false
+    isSymlink: false,
   };
   const diagnostics = buildProfileDiagnostics(undefined, folder);
   assert.equal(diagnostics.activeLabel, "Default");
   assert.equal(diagnostics.activePath, DEFAULT_CODEX_HOME);
   assert.equal(diagnostics.isDefault, true);
+});
+
+test("launcher env strips VS Code and Electron process state", () => {
+  const env = buildCleanLauncherEnv("/tmp/codex-work", "Work", {
+    PATH: "/bin",
+    HOME: "/Users/example",
+    CODEX_HOME: "/tmp/old-codex",
+    VSCODE_IPC_HOOK_CLI: "ipc",
+    VSCODE_PORTABLE: "/tmp/portable",
+    VSCODE_NLS_CONFIG: "{}",
+    ELECTRON_RUN_AS_NODE: "1",
+    ELECTRON_ENABLE_LOGGING: "1",
+    NODE_OPTIONS: "--require bad",
+    NODE_REPL_EXTERNAL_MODULE: "bad",
+  });
+
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.HOME, "/Users/example");
+  assert.equal(env.CODEX_HOME, "/tmp/codex-work");
+  assert.equal(env[LAUNCHED_PROFILE_NAME_ENV], "Work");
+  assert.equal(env[LAUNCHED_PROFILE_PATH_ENV], "/tmp/codex-work");
+  assert.equal(env.VSCODE_IPC_HOOK_CLI, undefined);
+  assert.equal(env.VSCODE_PORTABLE, undefined);
+  assert.equal(env.VSCODE_NLS_CONFIG, undefined);
+  assert.equal(env.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(env.ELECTRON_ENABLE_LOGGING, undefined);
+  assert.equal(env.NODE_OPTIONS, undefined);
+  assert.equal(env.NODE_REPL_EXTERNAL_MODULE, undefined);
 });

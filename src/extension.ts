@@ -3,6 +3,7 @@ import { constants as fsConstants, existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as util from "node:util";
+import * as os from "node:os";
 import * as vscode from "vscode";
 import {
   CODEX_HOME_ENV,
@@ -23,14 +24,17 @@ import {
   profileLabel,
   renameProfile,
   replaceProfile,
-  withProfile
+  withProfile,
 } from "./core";
+import {
+  LAUNCHED_PROFILE_NAME_ENV,
+  LAUNCHED_PROFILE_PATH_ENV,
+  buildCleanLauncherEnv,
+} from "./launcher";
 
 const STORE_KEY = "codexHome.profiles";
 const ACTIVE_PROFILE_KEY = "codexHome.activeProfileId";
 const CODEX_EXTENSION_IDS = ["OpenAI.chatgpt", "openai.chatgpt"];
-const LAUNCHED_PROFILE_NAME_ENV = "CODEX_HOME_SWITCHER_PROFILE_NAME";
-const LAUNCHED_PROFILE_PATH_ENV = "CODEX_HOME_SWITCHER_PROFILE_PATH";
 const execFile = util.promisify(childProcess.execFile);
 const spawn = childProcess.spawn;
 
@@ -39,6 +43,16 @@ interface VsCodeLauncher {
   source: string;
   shell?: boolean;
 }
+
+type LauncherOutcome =
+  | { kind: "running"; stderr: string }
+  | {
+      kind: "exit";
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      stderr: string;
+    }
+  | { kind: "error"; error: Error; stderr: string };
 
 let contextRef: vscode.ExtensionContext;
 let statusBarItem: vscode.StatusBarItem;
@@ -50,21 +64,38 @@ export function activate(context: vscode.ExtensionContext): void {
   context.environmentVariableCollection.description =
     "Codex Home Switcher sets CODEX_HOME for newly created integrated terminals in this workspace.";
 
-  statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 96);
+  statusBarItem = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Left,
+    96,
+  );
   statusBarItem.command = "codexHome.selectProfile";
   context.subscriptions.push(statusBarItem);
 
   context.subscriptions.push(
     vscode.commands.registerCommand("codexHome.selectProfile", selectProfile),
-    vscode.commands.registerCommand("codexHome.createProfile", createProfileCommand),
+    vscode.commands.registerCommand(
+      "codexHome.createProfile",
+      createProfileCommand,
+    ),
     vscode.commands.registerCommand("codexHome.openActiveHome", openActiveHome),
     vscode.commands.registerCommand("codexHome.resetToDefault", resetToDefault),
-    vscode.commands.registerCommand("codexHome.showDiagnostics", showDiagnostics),
-    vscode.commands.registerCommand("codexHome.newCodexTerminal", newCodexTerminal),
-    vscode.commands.registerCommand("codexHome.openProfileWindow", openProfileWindow)
+    vscode.commands.registerCommand(
+      "codexHome.showDiagnostics",
+      showDiagnostics,
+    ),
+    vscode.commands.registerCommand(
+      "codexHome.newCodexTerminal",
+      newCodexTerminal,
+    ),
+    vscode.commands.registerCommand(
+      "codexHome.openProfileWindow",
+      openProfileWindow,
+    ),
   );
 
-  refreshEnvironmentAndStatus().catch((error) => reportError("Failed to initialize Codex Home Switcher.", error));
+  refreshEnvironmentAndStatus().catch((error) =>
+    reportError("Failed to initialize Codex Home Switcher.", error),
+  );
 }
 
 export function deactivate(): void {
@@ -75,31 +106,50 @@ async function selectProfile(): Promise<void> {
   const store = getStore();
   const activeProfile = getActiveProfile(store);
 
-  type PickAction = "select" | "create" | "rename" | "delete" | "reset" | "diagnostics" | "open-window";
+  type PickAction =
+    | "select"
+    | "create"
+    | "rename"
+    | "delete"
+    | "reset"
+    | "diagnostics"
+    | "open-window";
   interface ProfilePickItem extends vscode.QuickPickItem {
     action: PickAction;
     profile?: CodexProfile;
   }
 
   const items: ProfilePickItem[] = [
-    ...store.profiles.map((profile): ProfilePickItem => ({
-      action: "select",
-      profile,
-      label: `${activeProfile?.id === profile.id ? "$(check) " : ""}${profile.name}`,
-      description: profile.codexHomePath,
-      detail: profile.id === activeProfile?.id ? "Active profile for this VS Code window/workspace." : undefined
-    })),
+    ...store.profiles.map(
+      (profile): ProfilePickItem => ({
+        action: "select",
+        profile,
+        label: `${activeProfile?.id === profile.id ? "$(check) " : ""}${profile.name}`,
+        description: profile.codexHomePath,
+        detail:
+          profile.id === activeProfile?.id
+            ? "Active profile for this VS Code window/workspace."
+            : undefined,
+      }),
+    ),
     { action: "create", label: "$(add) Create Profile" },
     { action: "rename", label: "$(edit) Rename Profile" },
     { action: "delete", label: "$(trash) Delete Profile Metadata" },
-    { action: "open-window", label: "$(window) Open Isolated VS Code Window with Active CODEX_HOME" },
-    { action: "reset", label: "$(debug-restart) Reset to Default", description: DEFAULT_CODEX_HOME },
-    { action: "diagnostics", label: "$(output) Show Diagnostics" }
+    {
+      action: "open-window",
+      label: "$(window) Open Isolated VS Code Window with Active CODEX_HOME",
+    },
+    {
+      action: "reset",
+      label: "$(debug-restart) Reset to Default",
+      description: DEFAULT_CODEX_HOME,
+    },
+    { action: "diagnostics", label: "$(output) Show Diagnostics" },
   ];
 
   const picked = await vscode.window.showQuickPick(items, {
     title: "Codex Home: Select Profile",
-    placeHolder: "Choose a CODEX_HOME profile for this workspace/window"
+    placeHolder: "Choose a CODEX_HOME profile for this workspace/window",
   });
 
   if (!picked) {
@@ -137,7 +187,7 @@ async function createProfileCommand(): Promise<void> {
         return `A profile named "${trimmed}" already exists.`;
       }
       return undefined;
-    }
+    },
   });
 
   if (!name) {
@@ -148,7 +198,8 @@ async function createProfileCommand(): Promise<void> {
     title: "Codex Home: Profile Folder",
     prompt: "Enter the CODEX_HOME folder path for this profile.",
     value: defaultProfilePath(name),
-    validateInput: (value) => (value.trim() ? undefined : "CODEX_HOME folder path is required.")
+    validateInput: (value) =>
+      value.trim() ? undefined : "CODEX_HOME folder path is required.",
   });
 
   if (!folderPath) {
@@ -162,7 +213,7 @@ async function createProfileCommand(): Promise<void> {
       `The folder "${profile.codexHomePath}" does not exist.`,
       { modal: true },
       "Create Folder",
-      "Keep Profile Anyway"
+      "Keep Profile Anyway",
     );
     if (!action) {
       return;
@@ -171,7 +222,9 @@ async function createProfileCommand(): Promise<void> {
       await fs.mkdir(profile.codexHomePath, { recursive: true });
     }
   } else if (!folder.isDirectory) {
-    vscode.window.showErrorMessage(`"${profile.codexHomePath}" exists but is not a directory.`);
+    vscode.window.showErrorMessage(
+      `"${profile.codexHomePath}" exists but is not a directory.`,
+    );
     return;
   }
 
@@ -181,14 +234,17 @@ async function createProfileCommand(): Promise<void> {
   const refreshedFolder = await inspectFolder(profile.codexHomePath);
   if (!refreshedFolder.authJsonExists) {
     vscode.window.showWarningMessage(
-      `Profile "${profile.name}" does not contain auth.json yet. Sign in with Codex while this CODEX_HOME is active if needed.`
+      `Profile "${profile.name}" does not contain auth.json yet. Sign in with Codex while this CODEX_HOME is active if needed.`,
     );
   }
 }
 
 async function renameProfileCommand(): Promise<void> {
   const store = getStore();
-  const profile = await pickExistingProfile(store, "Choose a profile to rename");
+  const profile = await pickExistingProfile(
+    store,
+    "Choose a profile to rename",
+  );
   if (!profile) {
     return;
   }
@@ -206,7 +262,7 @@ async function renameProfileCommand(): Promise<void> {
         return `A profile named "${trimmed}" already exists.`;
       }
       return undefined;
-    }
+    },
   });
 
   if (!nextName) {
@@ -220,7 +276,10 @@ async function renameProfileCommand(): Promise<void> {
 
 async function deleteProfileCommand(): Promise<void> {
   const store = getStore();
-  const profile = await pickExistingProfile(store, "Choose profile metadata to delete");
+  const profile = await pickExistingProfile(
+    store,
+    "Choose profile metadata to delete",
+  );
   if (!profile) {
     return;
   }
@@ -228,7 +287,7 @@ async function deleteProfileCommand(): Promise<void> {
   const confirmation = await vscode.window.showWarningMessage(
     `Delete profile metadata for "${profile.name}"? This will not delete "${profile.codexHomePath}" or any Codex auth files.`,
     { modal: true },
-    "Delete Metadata"
+    "Delete Metadata",
   );
 
   if (confirmation !== "Delete Metadata") {
@@ -258,7 +317,7 @@ async function openActiveHome(): Promise<void> {
     const action = await vscode.window.showWarningMessage(
       `The active CODEX_HOME folder "${activePath}" does not exist.`,
       "Create Folder",
-      "Cancel"
+      "Cancel",
     );
     if (action !== "Create Folder") {
       return;
@@ -280,9 +339,9 @@ async function newCodexTerminal(): Promise<void> {
   const terminal = vscode.window.createTerminal({
     name: `Codex (${profileLabel(profile)})`,
     env: {
-      [CODEX_HOME_ENV]: activePath
+      [CODEX_HOME_ENV]: activePath,
     },
-    message: `CODEX_HOME=${activePath}\n`
+    message: `CODEX_HOME=${activePath}\n`,
   });
   terminal.show();
 }
@@ -294,7 +353,7 @@ async function openProfileWindow(): Promise<void> {
 
   if (!launcher) {
     vscode.window.showErrorMessage(
-      "Could not find a VS Code launcher. Install the `code` shell command, then run this command again."
+      "Could not find a VS Code launcher. Install the `code` shell command, then run this command again.",
     );
     return;
   }
@@ -302,33 +361,48 @@ async function openProfileWindow(): Promise<void> {
   const userDataDir = await isolatedUserDataDir(profile);
   await prepareIsolatedUserDataDir(userDataDir);
   const workspaceTargets = getWorkspaceLaunchTargets();
-  const args = ["--new-window", "--user-data-dir", userDataDir, ...extensionsDirArgs(), ...workspaceTargets];
+
+  const args = [
+    "--new-window",
+    "--user-data-dir",
+    userDataDir,
+    ...extensionsDirArgs(),
+    ...workspaceTargets,
+  ];
+
   const child = spawn(launcher.command, args, {
     detached: true,
     stdio: ["ignore", "ignore", "pipe"],
     env: buildCleanLauncherEnv(activePath, profileLabel(profile)),
     shell: launcher.shell,
-    windowsHide: true
+    windowsHide: true,
   });
 
-  let stderr = "";
-  child.stderr?.on("data", (chunk: Buffer) => {
-    stderr += chunk.toString();
-  });
-  child.on("error", (error) => {
-    vscode.window.showErrorMessage(`Failed to launch VS Code with CODEX_HOME=${activePath}: ${error.message}`);
-  });
-  child.on("exit", (code) => {
-    if (code && code !== 0) {
-      const detail = stderr.trim() ? ` ${stderr.trim()}` : "";
-      vscode.window.showErrorMessage(`VS Code launcher exited with code ${code}.${detail}`);
-    }
-  });
+  const outcome = await waitForLauncherOutcome(child, 1500);
+  if (outcome.kind === "error") {
+    vscode.window.showErrorMessage(
+      `Failed to launch VS Code with CODEX_HOME=${activePath}: ${outcome.error.message}`,
+    );
+    return;
+  }
+
+  if (outcome.kind === "exit" && outcome.code !== 0) {
+    const detail = outcome.stderr.trim() ? ` ${outcome.stderr.trim()}` : "";
+    const status =
+      outcome.code === null && outcome.signal
+        ? `signal ${outcome.signal}`
+        : `code ${outcome.code}`;
+    vscode.window.showErrorMessage(
+      `VS Code launcher exited with ${status}.${detail}`,
+    );
+    return;
+  }
+
   child.unref();
 
   const closeAction = await vscode.window.showInformationMessage(
     `Launching ${launcher.source} with CODEX_HOME=${activePath}. This is the recommended path for Codex sidebar/chat sessions.`,
-    "Close Current Window"
+    "Close Current Window",
   );
   if (closeAction === "Close Current Window") {
     await vscode.commands.executeCommand("workbench.action.closeWindow");
@@ -363,7 +437,9 @@ async function showDiagnostics(): Promise<void> {
     `- Readable: ${yesNo(folder.readable)}`,
     `- Writable: ${yesNo(folder.writable)}`,
     `- Symlink: ${yesNo(folder.isSymlink)}`,
-    folder.symlinkTarget ? `- Symlink target: \`${folder.symlinkTarget}\`` : undefined,
+    folder.symlinkTarget
+      ? `- Symlink target: \`${folder.symlinkTarget}\``
+      : undefined,
     folder.error ? `- Folder error: ${folder.error}` : undefined,
     "",
     "## VS Code Environment",
@@ -396,12 +472,15 @@ async function showDiagnostics(): Promise<void> {
     "- For Codex sidebar/chat sessions, use `Codex Home: Open Isolated VS Code Window with Active CODEX_HOME` so VS Code starts with the selected environment.",
     "- The launched window uses an isolated VS Code user-data directory to avoid reusing the existing app process.",
     "- The isolated window reuses your normal extensions directory and copies safe user UI settings, but it does not copy account/global extension state.",
-    "- This extension never copies, edits, or deletes Codex auth files."
+    "- This extension never copies, edits, or deletes Codex auth files.",
   ]
     .filter((line): line is string => line !== undefined)
     .join("\n");
 
-  const document = await vscode.workspace.openTextDocument({ language: "markdown", content });
+  const document = await vscode.workspace.openTextDocument({
+    language: "markdown",
+    content,
+  });
   await vscode.window.showTextDocument(document, { preview: false });
 }
 
@@ -414,10 +493,14 @@ async function setActiveProfile(profile: CodexProfile): Promise<void> {
 async function refreshEnvironmentAndStatus(): Promise<void> {
   const profile = getActiveProfile(getStore());
   if (profile) {
-    contextRef.environmentVariableCollection.replace(CODEX_HOME_ENV, profile.codexHomePath, {
-      applyAtProcessCreation: true,
-      applyAtShellIntegration: true
-    });
+    contextRef.environmentVariableCollection.replace(
+      CODEX_HOME_ENV,
+      profile.codexHomePath,
+      {
+        applyAtProcessCreation: true,
+        applyAtShellIntegration: true,
+      },
+    );
   } else {
     contextRef.environmentVariableCollection.delete(CODEX_HOME_ENV);
   }
@@ -436,8 +519,8 @@ async function refreshStatusBar(): Promise<void> {
       "",
       `CODEX_HOME: \`${activePath}\``,
       "",
-      "Applies to new integrated terminals. Use the profile-window command for Codex sidebar/chat sessions."
-    ].join("\n")
+      "Applies to new integrated terminals. Use the profile-window command for Codex sidebar/chat sessions.",
+    ].join("\n"),
   );
   statusBarItem.show();
 }
@@ -463,9 +546,14 @@ function getActiveProfile(store: ProfileStore): CodexProfile | undefined {
   return profile ?? launchedProfileFromEnvironment();
 }
 
-async function pickExistingProfile(store: ProfileStore, placeHolder: string): Promise<CodexProfile | undefined> {
+async function pickExistingProfile(
+  store: ProfileStore,
+  placeHolder: string,
+): Promise<CodexProfile | undefined> {
   if (store.profiles.length === 0) {
-    vscode.window.showInformationMessage("No Codex profiles have been created yet.");
+    vscode.window.showInformationMessage(
+      "No Codex profiles have been created yet.",
+    );
     return undefined;
   }
 
@@ -473,9 +561,9 @@ async function pickExistingProfile(store: ProfileStore, placeHolder: string): Pr
     store.profiles.map((profile) => ({
       label: profile.name,
       description: profile.codexHomePath,
-      profile
+      profile,
     })),
-    { placeHolder }
+    { placeHolder },
   );
   return picked?.profile;
 }
@@ -488,7 +576,7 @@ async function inspectFolder(folderPath: string): Promise<FolderDiagnostics> {
     authJsonExists: false,
     readable: false,
     writable: false,
-    isSymlink: false
+    isSymlink: false,
   };
 
   try {
@@ -535,23 +623,25 @@ async function inspectFolder(folderPath: string): Promise<FolderDiagnostics> {
   return result;
 }
 
-async function inspectCodexCli(codexHomePath: string): Promise<{ available: boolean; version?: string; error?: string }> {
+async function inspectCodexCli(
+  codexHomePath: string,
+): Promise<{ available: boolean; version?: string; error?: string }> {
   try {
     const { stdout, stderr } = await execFile("codex", ["--version"], {
       timeout: 5000,
       env: {
         ...process.env,
-        [CODEX_HOME_ENV]: codexHomePath
-      }
+        [CODEX_HOME_ENV]: codexHomePath,
+      },
     });
     return {
       available: true,
-      version: (stdout || stderr).trim() || "unknown"
+      version: (stdout || stderr).trim() || "unknown",
     };
   } catch (error) {
     return {
       available: false,
-      error: error instanceof Error ? error.message : String(error)
+      error: error instanceof Error ? error.message : String(error),
     };
   }
 }
@@ -570,7 +660,7 @@ async function showSwitchNotice(prefix: string): Promise<void> {
   const action = await vscode.window.showInformationMessage(
     `${prefix} New terminals will use this CODEX_HOME. For Codex sidebar/chat, open an isolated VS Code window with the selected environment.`,
     "Open Isolated Window",
-    "New Codex Terminal"
+    "New Codex Terminal",
   );
 
   if (action === "Open Isolated Window") {
@@ -580,10 +670,20 @@ async function showSwitchNotice(prefix: string): Promise<void> {
   }
 }
 
-async function isolatedUserDataDir(profile: CodexProfile | undefined): Promise<string> {
+async function isolatedUserDataDir(
+  profile: CodexProfile | undefined,
+): Promise<string> {
   const id = profile?.id ?? "default";
-  const dir = path.join(contextRef.globalStorageUri.fsPath, "vscode-user-data", sanitizeFileName(id));
+
+  const baseDir = path.join(
+    os.homedir(),
+    ".codex-home-switcher",
+    "vscode-user-data",
+  );
+
+  const dir = path.join(baseDir, sanitizeFileName(id));
   await fs.mkdir(dir, { recursive: true });
+
   return dir;
 }
 
@@ -596,18 +696,51 @@ async function prepareIsolatedUserDataDir(userDataDir: string): Promise<void> {
   const targetUserDir = path.join(userDataDir, "User");
   await fs.mkdir(targetUserDir, { recursive: true });
 
-  await copyFileIfExists(path.join(sourceUserDir, "settings.json"), path.join(targetUserDir, "settings.json"));
-  await copyFileIfExists(path.join(sourceUserDir, "keybindings.json"), path.join(targetUserDir, "keybindings.json"));
-  await copyDirectoryIfExists(path.join(sourceUserDir, "snippets"), path.join(targetUserDir, "snippets"));
-}
+  await copyFileIfExists(
+    path.join(sourceUserDir, "settings.json"),
+    path.join(targetUserDir, "settings.json"),
+  );
 
+  await copyFileIfExists(
+    path.join(sourceUserDir, "keybindings.json"),
+    path.join(targetUserDir, "keybindings.json"),
+  );
+
+  await copyDirectoryIfExists(
+    path.join(sourceUserDir, "snippets"),
+    path.join(targetUserDir, "snippets"),
+  );
+
+  await copyDirectoryIfExists(
+    path.join(sourceUserDir, "globalStorage", "github.copilot"),
+    path.join(targetUserDir, "globalStorage", "github.copilot"),
+  );
+
+  await copyDirectoryIfExists(
+    path.join(sourceUserDir, "globalStorage", "github.copilot-chat"),
+    path.join(targetUserDir, "globalStorage", "github.copilot-chat"),
+  );
+
+  await copyFileIfExists(
+    path.join(sourceUserDir, "state.vscdb"),
+    path.join(targetUserDir, "state.vscdb"),
+  );
+
+  await copyFileIfExists(
+    path.join(sourceUserDir, "state.vscdb.backup"),
+    path.join(targetUserDir, "state.vscdb.backup"),
+  );
+}
 function getWorkspaceLaunchTargets(): string[] {
   const workspaceFile = vscode.workspace.workspaceFile?.fsPath;
   if (workspaceFile) {
     return [workspaceFile];
   }
 
-  const folders = vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath).filter(Boolean) ?? [];
+  const folders =
+    vscode.workspace.workspaceFolders
+      ?.map((folder) => folder.uri.fsPath)
+      .filter(Boolean) ?? [];
   return folders.length > 0 ? folders : [];
 }
 
@@ -629,7 +762,10 @@ function resolveExtensionsDir(): string | undefined {
 function extensionsDirFromExtensionUri(): string | undefined {
   const extensionPath = contextRef.extensionUri.fsPath;
   const parent = path.dirname(extensionPath);
-  if (path.basename(parent).toLocaleLowerCase() === "extensions" && existsSync(parent)) {
+  if (
+    path.basename(parent).toLocaleLowerCase() === "extensions" &&
+    existsSync(parent)
+  ) {
     return parent;
   }
   return undefined;
@@ -657,7 +793,9 @@ function currentUserDir(): string | undefined {
     return undefined;
   }
   const userDir = path.dirname(globalStorageDir);
-  return path.basename(userDir) === "User" && existsSync(userDir) ? userDir : undefined;
+  return path.basename(userDir) === "User" && existsSync(userDir)
+    ? userDir
+    : undefined;
 }
 
 async function resolveVsCodeLauncher(): Promise<VsCodeLauncher | undefined> {
@@ -682,7 +820,9 @@ async function resolveVsCodeLauncher(): Promise<VsCodeLauncher | undefined> {
   }
 
   if (process.platform === "win32") {
-    const fromPath = await resolveWindowsCommandFromPath(launcherCommandCandidates());
+    const fromPath = await resolveWindowsCommandFromPath(
+      launcherCommandCandidates(),
+    );
     if (fromPath) {
       return fromPath;
     }
@@ -709,16 +849,21 @@ async function resolveVsCodeLauncher(): Promise<VsCodeLauncher | undefined> {
   return undefined;
 }
 
-async function resolveConfiguredLauncher(command: string): Promise<VsCodeLauncher | undefined> {
+async function resolveConfiguredLauncher(
+  command: string,
+): Promise<VsCodeLauncher | undefined> {
   if (process.platform === "win32" && !path.isAbsolute(command)) {
-    return resolveWindowsCommandFromPath([command], "CODEX_HOME_SWITCHER_VSCODE_COMMAND");
+    return resolveWindowsCommandFromPath(
+      [command],
+      "CODEX_HOME_SWITCHER_VSCODE_COMMAND",
+    );
   }
 
   if (await canExecute(command)) {
     return {
       command,
       source: "CODEX_HOME_SWITCHER_VSCODE_COMMAND",
-      shell: process.platform === "win32" && isWindowsCommandScript(command)
+      shell: process.platform === "win32" && isWindowsCommandScript(command),
     };
   }
 
@@ -747,14 +892,20 @@ function macExecutableFromCurrentProcess(): string | undefined {
   return undefined;
 }
 
-async function findMacInstalledAppExecutable(): Promise<VsCodeLauncher | undefined> {
+async function findMacInstalledAppExecutable(): Promise<
+  VsCodeLauncher | undefined
+> {
   const candidates = [
     "/Applications/Visual Studio Code.app",
     "/Applications/Visual Studio Code - Insiders.app",
     "/Applications/VSCodium.app",
     path.join(process.env.HOME ?? "", "Applications", "Visual Studio Code.app"),
-    path.join(process.env.HOME ?? "", "Applications", "Visual Studio Code - Insiders.app"),
-    path.join(process.env.HOME ?? "", "Applications", "VSCodium.app")
+    path.join(
+      process.env.HOME ?? "",
+      "Applications",
+      "Visual Studio Code - Insiders.app",
+    ),
+    path.join(process.env.HOME ?? "", "Applications", "VSCodium.app"),
   ].filter(Boolean);
 
   for (const appBundle of candidates) {
@@ -772,18 +923,50 @@ function findWindowsInstalledLauncher(): VsCodeLauncher | undefined {
   const programFiles = process.env.ProgramFiles;
   const programFilesX86 = process.env["ProgramFiles(x86)"];
   const candidates = [
-    localAppData && path.join(localAppData, "Programs", "Microsoft VS Code", "bin", "code.cmd"),
-    localAppData && path.join(localAppData, "Programs", "Microsoft VS Code", "Code.exe"),
-    localAppData && path.join(localAppData, "Programs", "Microsoft VS Code Insiders", "bin", "code-insiders.cmd"),
-    localAppData && path.join(localAppData, "Programs", "Microsoft VS Code Insiders", "Code - Insiders.exe"),
-    localAppData && path.join(localAppData, "Programs", "VSCodium", "bin", "codium.cmd"),
-    localAppData && path.join(localAppData, "Programs", "VSCodium", "VSCodium.exe"),
-    programFiles && path.join(programFiles, "Microsoft VS Code", "bin", "code.cmd"),
+    localAppData &&
+      path.join(
+        localAppData,
+        "Programs",
+        "Microsoft VS Code",
+        "bin",
+        "code.cmd",
+      ),
+    localAppData &&
+      path.join(localAppData, "Programs", "Microsoft VS Code", "Code.exe"),
+    localAppData &&
+      path.join(
+        localAppData,
+        "Programs",
+        "Microsoft VS Code Insiders",
+        "bin",
+        "code-insiders.cmd",
+      ),
+    localAppData &&
+      path.join(
+        localAppData,
+        "Programs",
+        "Microsoft VS Code Insiders",
+        "Code - Insiders.exe",
+      ),
+    localAppData &&
+      path.join(localAppData, "Programs", "VSCodium", "bin", "codium.cmd"),
+    localAppData &&
+      path.join(localAppData, "Programs", "VSCodium", "VSCodium.exe"),
+    programFiles &&
+      path.join(programFiles, "Microsoft VS Code", "bin", "code.cmd"),
     programFiles && path.join(programFiles, "Microsoft VS Code", "Code.exe"),
-    programFiles && path.join(programFiles, "Microsoft VS Code Insiders", "bin", "code-insiders.cmd"),
+    programFiles &&
+      path.join(
+        programFiles,
+        "Microsoft VS Code Insiders",
+        "bin",
+        "code-insiders.cmd",
+      ),
     programFiles && path.join(programFiles, "VSCodium", "bin", "codium.cmd"),
-    programFilesX86 && path.join(programFilesX86, "Microsoft VS Code", "bin", "code.cmd"),
-    programFilesX86 && path.join(programFilesX86, "Microsoft VS Code", "Code.exe")
+    programFilesX86 &&
+      path.join(programFilesX86, "Microsoft VS Code", "bin", "code.cmd"),
+    programFilesX86 &&
+      path.join(programFilesX86, "Microsoft VS Code", "Code.exe"),
   ].filter((candidate): candidate is string => Boolean(candidate));
 
   for (const candidate of candidates) {
@@ -791,7 +974,7 @@ function findWindowsInstalledLauncher(): VsCodeLauncher | undefined {
       return {
         command: candidate,
         source: "installed Windows app",
-        shell: isWindowsCommandScript(candidate)
+        shell: isWindowsCommandScript(candidate),
       };
     }
   }
@@ -799,11 +982,20 @@ function findWindowsInstalledLauncher(): VsCodeLauncher | undefined {
   return undefined;
 }
 
-function firstExistingMacExecutableCandidate(appBundle: string): string | undefined {
+function firstExistingMacExecutableCandidate(
+  appBundle: string,
+): string | undefined {
   const candidates = [
     path.join(appBundle, "Contents", "Resources", "app", "bin", "code"),
-    path.join(appBundle, "Contents", "Resources", "app", "bin", "code-insiders"),
-    path.join(appBundle, "Contents", "Resources", "app", "bin", "codium")
+    path.join(
+      appBundle,
+      "Contents",
+      "Resources",
+      "app",
+      "bin",
+      "code-insiders",
+    ),
+    path.join(appBundle, "Contents", "Resources", "app", "bin", "codium"),
   ];
 
   for (const candidate of candidates) {
@@ -841,7 +1033,10 @@ async function commandExists(command: string): Promise<boolean> {
   }
 }
 
-async function resolveWindowsCommandFromPath(commands: readonly string[], source = "PATH"): Promise<VsCodeLauncher | undefined> {
+async function resolveWindowsCommandFromPath(
+  commands: readonly string[],
+  source = "PATH",
+): Promise<VsCodeLauncher | undefined> {
   for (const command of commands) {
     try {
       const { stdout } = await execFile("where", [command], { timeout: 3000 });
@@ -853,7 +1048,7 @@ async function resolveWindowsCommandFromPath(commands: readonly string[], source
         return {
           command: firstMatch,
           source,
-          shell: isWindowsCommandScript(firstMatch)
+          shell: isWindowsCommandScript(firstMatch),
         };
       }
     } catch {
@@ -884,7 +1079,10 @@ async function copyFileIfExists(source: string, target: string): Promise<void> {
   }
 }
 
-async function copyDirectoryIfExists(source: string, target: string): Promise<void> {
+async function copyDirectoryIfExists(
+  source: string,
+  target: string,
+): Promise<void> {
   try {
     const stat = await fs.stat(source);
     if (!stat.isDirectory()) {
@@ -900,7 +1098,9 @@ async function copyDirectoryIfExists(source: string, target: string): Promise<vo
 }
 
 function sanitizeFileName(value: string): string {
-  return value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "profile";
+  return (
+    value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "profile"
+  );
 }
 
 function isWindowsCommandScript(filePath: string): boolean {
@@ -908,29 +1108,10 @@ function isWindowsCommandScript(filePath: string): boolean {
   return extension === ".cmd" || extension === ".bat";
 }
 
-function buildCleanLauncherEnv(codexHomePath: string, profileName?: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    [CODEX_HOME_ENV]: codexHomePath,
-    [LAUNCHED_PROFILE_PATH_ENV]: codexHomePath
-  };
-  if (profileName) {
-    env[LAUNCHED_PROFILE_NAME_ENV] = profileName;
-  }
-
-  // VS Code extension hosts run under Electron helper/node modes. Passing these
-  // through to the real app executable can make Code exit instead of opening.
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.VSCODE_HANDLES_UNCAUGHT_ERRORS;
-  delete env.VSCODE_CLI;
-  delete env.VSCODE_IPC_HOOK_CLI;
-
-  return env;
-}
-
 function launchedProfileFromEnvironment(): CodexProfile | undefined {
   const name = process.env[LAUNCHED_PROFILE_NAME_ENV];
-  const codexHomePath = process.env[LAUNCHED_PROFILE_PATH_ENV] ?? process.env[CODEX_HOME_ENV];
+  const codexHomePath =
+    process.env[LAUNCHED_PROFILE_PATH_ENV] ?? process.env[CODEX_HOME_ENV];
   if (!name || !codexHomePath) {
     return undefined;
   }
@@ -941,7 +1122,7 @@ function launchedProfileFromEnvironment(): CodexProfile | undefined {
     name,
     codexHomePath,
     createdAt: timestamp,
-    updatedAt: timestamp
+    updatedAt: timestamp,
   };
 }
 
@@ -956,4 +1137,41 @@ function yesNo(value: boolean): string {
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error;
+}
+
+function waitForLauncherOutcome(
+  child: childProcess.ChildProcess,
+  timeoutMs: number,
+): Promise<LauncherOutcome> {
+  return new Promise((resolve) => {
+    let stderr = "";
+    let settled = false;
+
+    const finish = (outcome: LauncherOutcome) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timeout);
+      child.stderr?.removeAllListeners("data");
+      child.removeAllListeners("error");
+      child.removeAllListeners("exit");
+      resolve(outcome);
+    };
+
+    const timeout = setTimeout(() => {
+      child.stderr?.destroy();
+      finish({ kind: "running", stderr });
+    }, timeoutMs);
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", (error) => {
+      finish({ kind: "error", error, stderr });
+    });
+    child.on("exit", (code, signal) => {
+      finish({ kind: "exit", code, signal, stderr });
+    });
+  });
 }
