@@ -115,15 +115,15 @@
   "scripts": {
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
-    "test": "npm run compile && node dist/test/core.test.js",
+    "test": "tsc -p . && node dist/test/core.test.js",
     "package": "vsce package --no-dependencies",
-    "ci": "npm test && npm run package",
+    "ci": "tsc -p . && node dist/test/core.test.js && vsce package --no-dependencies",
     "marketplace:login": "vsce login mahersalhani",
     "publish:marketplace": "vsce publish --no-dependencies",
     "publish:patch": "vsce publish patch --no-dependencies",
     "publish:minor": "vsce publish minor --no-dependencies",
     "publish:major": "vsce publish major --no-dependencies",
-    "vscode:prepublish": "npm run compile"
+    "vscode:prepublish": "tsc -p ."
   },
   "devDependencies": {
     "@types/node": "22.10.2",
