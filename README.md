@@ -1,6 +1,6 @@
 # Codex Home Switcher
 
-Codex Home Switcher is a VS Code extension that helps you use different Codex homes in different VS Code workspaces/windows.
+Codex Home Switcher is a VS Code extension that launches VS Code with a selected `CODEX_HOME`, helping you use different Codex homes in different VS Code workspaces/windows.
 
 It manages named profiles such as:
 
@@ -66,7 +66,16 @@ The command starts a separate VS Code window with:
 
 The isolated `--user-data-dir` is intentional for side-by-side windows. Without it, VS Code may route the new window request to an already-running app process, which keeps the old environment.
 
-The isolated window is designed to be as close as possible to your normal VS Code while keeping `CODEX_HOME` separate. Account sign-ins, Settings Sync state, extension global storage, and secure storage are not copied because they can contain credentials or machine-specific tokens. Some extensions may ask you to sign in again inside the isolated window.
+Here, "isolated" primarily means the separate VS Code process and user-data context needed to launch with the selected `CODEX_HOME`. It is not complete security isolation. Codex Home Switcher intentionally reuses your installed extensions and normal broader environment so the new window remains familiar.
+
+To preserve the existing GitHub Copilot experience, Codex Home Switcher also copies global storage for these extensions into the profile-specific user-data directory:
+
+- `github.copilot`
+- `github.copilot-chat`
+
+Other extension global storage, account sign-ins, Settings Sync state, and secure storage are not copied. Copilot and Copilot Chat global storage may contain persistent state, potentially including session- or conversation-related data.
+
+Do not treat a Codex Home Switcher window as an OS-level, credential-level, or general personal/work security sandbox. If you require strict separation, use stronger isolation such as separate OS users, virtual machines, or containers.
 
 If the command cannot find a launcher, install the `code` shell command from VS Code:
 
